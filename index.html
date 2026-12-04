@@ -1,0 +1,271 @@
+
+const ADMIN_ID = "5151757168";
+const CHANNEL = "@BeastRobux";
+const PRIZE = 35000;
+
+async function tg(env, method, body) {
+  const r = await fetch(
+    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }
+  );
+  const data = await r.json();
+  if (!data.ok) throw new Error(data.description);
+  return data.result;
+}
+
+async function verifyInitData(initData, env) {
+  const p = new URLSearchParams(initData);
+  const hash = p.get("hash");
+  if (!hash) return null;
+  p.delete("hash");
+
+  const check = [...p.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`).join("\n");
+
+  const enc = new TextEncoder();
+  const key1 = await crypto.subtle.importKey(
+    "raw", enc.encode("WebAppData"),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+
+  const secret = await crypto.subtle.sign(
+    "HMAC", key1, enc.encode(env.BOT_TOKEN)
+  );
+
+  const key2 = await crypto.subtle.importKey(
+    "raw", secret,
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+
+  const sig = await crypto.subtle.sign(
+    "HMAC", key2, enc.encode(check)
+  );
+
+  const calculated = [...new Uint8Array(sig)]
+    .map(b => b.toString(16).padStart(2, "0")).join("");
+
+  if (calculated !== hash) return null;
+
+  const authDate = Number(p.get("auth_date"));
+  if (!authDate || Date.now() / 1000 - authDate > 86400) return null;
+
+  try {
+    return JSON.parse(p.get("user"));
+  } catch {
+    return null;
+  }
+}
+
+async function isSubscribed(env, userId) {
+  try {
+    const m = await tg(env, "getChatMember", {
+      chat_id: CHANNEL,
+      user_id: userId
+    });
+    return ["member", "administrator", "creator"].includes(m.status) ||
+      (m.status === "restricted" && m.is_member);
+  } catch {
+    return false;
+  }
+}
+
+function response(data, env, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": env.WEBAPP_URL,
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Vary": "Origin"
+    }
+  });
+}
+
+async function check(request, env) {
+  const body = await request.json();
+  const user = await verifyInitData(body.initData || "", env);
+
+  if (!user) return response({ error: "Ошибка авторизации Telegram." }, env, 401);
+
+  const subscribed = await isSubscribed(env, user.id);
+
+  return response({ subscribed }, env);
+}
+
+async function claim(request, env) {
+  const body = await request.json();
+  const user = await verifyInitData(body.initData || "", env);
+
+  if (!user) return response({ error: "Ошибка авторизации Telegram." }, env, 401);
+
+  const username = String(body.robloxUsername || "").trim();
+
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
+    return response({ error: "Неверный Roblox username." }, env, 400);
+  }
+
+  if (!await isSubscribed(env, user.id)) {
+    return response({ error: "Сначала подпишись на @BeastRobux." }, env, 403);
+  }
+
+  const userKey = `claim:${user.id}`;
+  if (await env.USERS_KV.get(userKey)) {
+    return response({ error: "Заявка уже существует." }, env, 409);
+  }
+
+  const id = crypto.randomUUID().slice(0, 8);
+
+  const record = {
+    id,
+    telegramId: String(user.id),
+    telegramUsername: user.username || "не указан",
+    robloxUsername: username,
+    prize: PRIZE,
+    status: "pending",
+    createdAt: new Date().toISOString()
+  };
+
+  await env.USERS_KV.put(userKey, JSON.stringify(record));
+  await env.USERS_KV.put(`request:${id}`, JSON.stringify(record));
+
+  await tg(env, "sendMessage", {
+    chat_id: ADMIN_ID,
+    text:
+      `🐺 BEAST ROBUX — НОВАЯ ЗАЯВКА\n\n` +
+      `🏆 Приз: ${PRIZE.toLocaleString("en-US")} Robux\n` +
+      `👤 Roblox: ${username}\n` +
+      `📱 Telegram: @${record.telegramUsername}\n` +
+      `🆔 Telegram ID: ${user.id}\n` +
+      `📋 Заявка: ${id}\n\n` +
+      `Статус: ожидает проверки`,
+    reply_markup: {
+      inline_keyboard: [[
+        { text: "✅ Одобрить", callback_data: `approve:${id}` },
+        { text: "❌ Отклонить", callback_data: `reject:${id}` }
+      ]]
+    }
+  });
+
+  return response({ success: true }, env);
+}
+
+async function webhook(request, env) {
+  if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !==
+      env.TELEGRAM_WEBHOOK_SECRET) {
+    return new Response("Forbidden", { status: 403 });
+  }
+
+  const update = await request.json();
+
+  if (update.message?.text === "/start") {
+    await tg(env, "sendMessage", {
+      chat_id: update.message.chat.id,
+      text: "🐺 Добро пожаловать в BEAST ROBUX!\n\nОткрывай приложение и участвуй в раздаче.",
+      reply_markup: {
+        inline_keyboard: [[{
+          text: "🎁 Открыть BeastRobux",
+          web_app: { url: env.WEBAPP_URL }
+        }]]
+      }
+    });
+  }
+
+  const cb = update.callback_query;
+
+  if (cb) {
+    if (String(cb.from.id) !== ADMIN_ID) {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "Нет доступа."
+      });
+      return new Response("OK");
+    }
+
+    const [action, id] = String(cb.data || "").split(":");
+    if (!["approve", "reject"].includes(action)) return new Response("OK");
+
+    const raw = await env.USERS_KV.get(`request:${id}`);
+    if (!raw) {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "Заявка не найдена."
+      });
+      return new Response("OK");
+    }
+
+    const record = JSON.parse(raw);
+
+    if (record.status !== "pending") {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "Заявка уже обработана."
+      });
+      return new Response("OK");
+    }
+
+    record.status = action === "approve" ? "approved" : "rejected";
+    record.processedAt = new Date().toISOString();
+
+    await env.USERS_KV.put(`request:${id}`, JSON.stringify(record));
+    await env.USERS_KV.put(
+      `claim:${record.telegramId}`, JSON.stringify(record)
+    );
+
+    await tg(env, "sendMessage", {
+      chat_id: record.telegramId,
+      text: action === "approve"
+        ? "✅ Твоя заявка одобрена! Администратор свяжется с тобой для организации выплаты."
+        : "❌ Твоя заявка отклонена. Обратись к администратору, если считаешь это ошибкой."
+    });
+
+    await tg(env, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: action === "approve" ? "Одобрено!" : "Отклонено!"
+    });
+
+    await tg(env, "editMessageReplyMarkup", {
+      chat_id: cb.message.chat.id,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] }
+    });
+  }
+
+  return new Response("OK");
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          "Access-Control-Allow-Origin": env.WEBAPP_URL,
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+        }
+      });
+    }
+
+    try {
+      if (url.pathname === "/telegram" && request.method === "POST")
+        return await webhook(request, env);
+
+      if (url.pathname === "/api/check" && request.method === "POST")
+        return await check(request, env);
+
+      if (url.pathname === "/api/claim" && request.method === "POST")
+        return await claim(request, env);
+
+      return new Response("BEAST ROBUX API ONLINE");
+    } catch (e) {
+      return response({ error: "Внутренняя ошибка сервера." }, env, 500);
+    }
+  }
+};
