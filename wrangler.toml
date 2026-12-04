@@ -4,8 +4,8 @@ main = "worker.js"
 compatibility_date = "2026-12-04"
 
 [[kv_namespaces]]
-binding = "BEAST_KV"
+binding = "USERS_KV"
 id = "ee3ced167e5a40409abd2563f196ef35"
 
 [vars]
-WEBAPP_URL = "https://beastrobux.garisnazar1.workers.dev/"
+WEBAPP_URL = "
