@@ -8,4 +8,4 @@ binding = "USERS_KV"
 id = "ee3ced167e5a40409abd2563f196ef35"
 
 [vars]
-WEBAPP_URL = "
+WEBAPP_URL = "https://beastrobux.garisnazar1.workers.dev/"
