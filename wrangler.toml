@@ -1,0 +1,11 @@
+
+name = "beastrobux"
+main = "worker.js"
+compatibility_date = "2026-12-04"
+
+[[kv_namespaces]]
+binding = "USERS_KV"
+id = "ВСТАВЬ_ID_СВОЕГО_KV"
+
+[vars]
+WEBAPP_URL = "https://ТВОЙ-САЙТ.pages.dev"
